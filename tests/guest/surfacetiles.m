@@ -44,6 +44,16 @@ int main(void) {
       CFRelease(surface);
       if (!correct) { printf("unexpected pixel layout %08x\n", format.unsignedIntValue); return 1; }
     }
+    // Only the pixel bytes of the last row are included in the requested size.
+    NSDictionary *compact = @{(id)kIOSurfaceWidth: @15, (id)kIOSurfaceHeight: @2,
+                              (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfaceBytesPerRow: @64,
+                              (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+                              (id)kIOSurfaceAllocSize: @124};
+    surface = IOSurfaceCreate((__bridge CFDictionaryRef)compact);
+    if (!surface) { puts("no surface for compact last row"); return 1; }
+    BOOL compact_valid = IOSurfaceGetBytesPerRow(surface) == 64 && IOSurfaceGetAllocSize(surface) >= 128;
+    CFRelease(surface);
+    if (!compact_valid) { puts("unexpected compact surface layout"); return 1; }
     puts("done");
     return 0;
   }

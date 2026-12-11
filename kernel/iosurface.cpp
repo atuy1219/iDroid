@@ -121,18 +121,33 @@ uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
 
 // IOSurface reports dimensions in pixels, even when one element stores a tile.
 bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint64_t bytes,
-                 uint64_t& stride, uint64_t& size) {
+                 uint64_t& stride, uint64_t& size, bool compact_last_row = false) {
   const uint64_t columns = width / ew + (width % ew != 0);
   const uint64_t rows = height / eh + (height % eh != 0);
+  uint64_t row_bytes;
+  if (__builtin_mul_overflow(columns, bytes, &row_bytes)) return false;
+
+  const bool explicit_stride = stride != 0;
   if (!stride) {
-    uint64_t row_bytes;
-    if (__builtin_mul_overflow(columns, bytes, &row_bytes) || row_bytes > UINT64_MAX - 63) return false;
+    if (row_bytes > UINT64_MAX - 63) return false;
     stride = align(row_bytes, 64);
   }
-  uint64_t extent;
-  if (__builtin_mul_overflow(rows, stride, &extent)) return false;
-  if (!size) size = extent;
-  return extent <= size;
+  if (stride < row_bytes) return false;
+
+  uint64_t padded;
+  if (__builtin_mul_overflow(rows, stride, &padded)) return false;
+  if (!size) {
+    size = padded;
+  } else if (size < padded) {
+    // A linear surface with a supplied pitch may omit trailing padding from its
+    // last row. Validate all pixels, then still back every row's full pitch for
+    // clients that map or copy it. Do not extend an individual plane: it might
+    // be followed immediately by another plane at a caller-supplied offset.
+    if (!compact_last_row || !explicit_stride || !rows ||
+        size < padded - (stride - row_bytes)) return false;
+    size = padded;
+  }
+  return true;
 }
 
 // Fills in what the creator left out, the way IOSurface derives it.
@@ -177,7 +192,8 @@ bool layout(Props& p) {
       }
     }
     if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
-                     p.bytes_per_row, p.alloc_size)) return false;
+                     p.bytes_per_row, p.alloc_size,
+                     p.element_width == 1 && p.element_height == 1)) return false;
   }
   if (!p.alloc_size) p.alloc_size = vm::kPage;
   if (p.alloc_size > (1ull << 31)) return false;
@@ -376,9 +392,10 @@ void create_failed(const char* why, const Props& p, int32_t ret, bool fallback =
                  static_cast<char>(p.pixel_format >> 8), static_cast<char>(p.pixel_format), 0};
   for (char& c : fmt)
     if (c && (c < 0x20 || c > 0x7e)) c = '?';
-  logf("ikernel: %s: IOSurface create refused (%s): %llux%llu fmt %#x '%s' planes %u size %#llx: %#x%s",
+  logf("ikernel: %s: IOSurface create refused (%s): %llux%llu fmt %#x '%s' planes %u stride %llu bpe %u size %#llx: %#x%s",
        base ? base + 1 : g_exe_path, why, (unsigned long long)p.width, (unsigned long long)p.height,
-       p.pixel_format, fmt, p.plane_count, (unsigned long long)p.alloc_size, static_cast<uint32_t>(ret),
+       p.pixel_format, fmt, p.plane_count, (unsigned long long)p.bytes_per_row,
+       static_cast<unsigned>(p.bytes_per_element), (unsigned long long)p.alloc_size, static_cast<uint32_t>(ret),
        n == limit ? " (no more of these from this process)" : "");
 }
 
@@ -393,7 +410,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       // Unsupported, not only the two WebKit asks for today ('&w3r', '&b38'): '&RhA', a 16-bit
       // float RGBA surface that SBRendererService asks for, is the same family.
       if ((props->pixel_format >> 24) == '&') {
-        create_failed("compressed format, retried linear", *props, kIOReturnUnsupported, true);
+        create_failed("compressed format unsupported", *props, kIOReturnUnsupported, true);
         return kIOReturnUnsupported;
       }
       Props p = *props;
