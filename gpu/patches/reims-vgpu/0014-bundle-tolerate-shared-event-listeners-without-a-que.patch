@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ChatGPT <noreply@openai.com>
+Date: Sat, 12 Dec 2026 01:15:18 +0900
+Subject: [PATCH] bundle: tolerate shared-event listeners without a queue
+ getter
+
+Guard the Metal queue lookup at the IOSurface shared-event entry point. Retain the existing default-queue fallback when the getter is absent.
+
+Upstream-Status: Pending
+Signed-off-by: ChatGPT <noreply@openai.com>
+---
+ guest/bundle/src/RgfxSharedEvent.mm | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/guest/bundle/src/RgfxSharedEvent.mm b/guest/bundle/src/RgfxSharedEvent.mm
+index 4db5180701e58fb80aaba8140b21ae358d7178e1..c3be3be40e9be7eb426f8ac4829d1fbd6c8d240b 100644
+--- a/guest/bundle/src/RgfxSharedEvent.mm
++++ b/guest/bundle/src/RgfxSharedEvent.mm
+@@ -338,7 +338,13 @@ bool rgfxSendRightOnly(mach_port_t port)
+ 		                    }];
+ 		return;
+ 	}
+-	dispatch_queue_t queue = listener.dispatchQueue;
++	// iOS can reach this method through IOSurfaceSharedEvent with an
++	// IOSurfaceSharedEventListener. That listener need not implement the Metal
++	// queue getter. Use the same fallback as for a nil queue, not an unhandled
++	// Objective-C message. Metal listeners keep their own queue.
++	dispatch_queue_t queue = nil;
++	if ([listener respondsToSelector:@selector(dispatchQueue)])
++		queue = listener.dispatchQueue;
+ 	if (queue == nil)
+ 		queue = dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0);
+ 	MTLSharedEventNotificationBlock copied = [block copy];
